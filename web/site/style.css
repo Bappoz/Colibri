@@ -1,0 +1,108 @@
+@font-face {
+  font-family: "Familjen Grotesk";
+  src: url("familjen-grotesk.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --page: #e6ebe3; /* a mesma cor do fundo da cena, em web/src/lib.rs */
+  --ink: #122a22;
+  --soft: #4a6157;
+  --line: #b9c4b8;
+  --ruby: #b0123b;
+}
+
+* { box-sizing: border-box; margin: 0; }
+
+body {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  background: var(--page);
+  color: var(--ink);
+  font: 1rem/1.45 "Familjen Grotesk", "Segoe UI", sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  gap: .4rem 1.5rem;
+  padding: 1.1rem 1.75rem .5rem;
+}
+h1 { font-size: 1.9rem; line-height: 1; letter-spacing: -.03em; }
+header p { color: var(--soft); text-wrap: pretty; }
+nav { display: flex; align-items: baseline; gap: 1.25rem; margin-left: auto; white-space: nowrap; }
+
+a, button, .file span {
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-decoration-thickness: 2px;
+  text-underline-offset: .25em;
+}
+button { border: 0; background: none; padding: .35rem 0; cursor: pointer; }
+a:hover, button:hover, .file:hover span { text-decoration-color: var(--ruby); }
+:focus-visible, .file:focus-within, label:has(> :focus-visible) { outline: 2px solid var(--ruby); outline-offset: 3px; }
+
+main {
+  display: grid;
+  grid-template: "view controls" minmax(0, 1fr) "stages controls" auto "explain controls" auto / minmax(0, 1fr) 17.5rem;
+  gap: 0 2rem;
+  padding: 0 1.75rem 1.25rem;
+  min-height: 0;
+}
+
+#view { grid-area: view; position: relative; min-height: 18rem; }
+#picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  image-rendering: pixelated;
+}
+#picture:active { cursor: grabbing; }
+#view.over::after { content: ""; position: absolute; inset: 0; border: 3px dashed var(--ruby); pointer-events: none; }
+#message { position: absolute; left: 0; bottom: .75rem; max-width: 34rem; color: var(--ruby); font-weight: 600; overflow-wrap: anywhere; }
+
+fieldset { border: 0; padding: 0; min-width: 0; }
+legend { padding: 0; font-weight: 700; }
+input[type="radio"], input[type="file"] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+
+/* As etapas são quadros da mesma cena, ligados na ordem em que acontecem. */
+#stages { grid-area: stages; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+#stages legend, .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#stages label { position: relative; padding-top: .5rem; border-top: 3px solid var(--line); cursor: pointer; }
+#stages canvas { display: block; width: 100%; max-width: 9.5rem; aspect-ratio: 4 / 3; image-rendering: pixelated; }
+#stages label:has(:checked) { border-color: var(--ruby); }
+#stages label:has(:checked) span { font-weight: 700; }
+#explain { grid-area: explain; min-height: 3rem; padding-top: .5rem; max-width: 62ch; color: var(--soft); text-wrap: pretty; }
+
+#controls { grid-area: controls; display: flex; flex-direction: column; gap: 1.35rem; }
+.choices { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.choices label { padding: .3rem 0; border-bottom: 3px solid transparent; cursor: pointer; }
+.choices label:hover { border-color: var(--line); }
+.choices label:has(:checked) { border-color: var(--ruby); font-weight: 700; }
+.file { display: inline-block; padding: .35rem 0; cursor: pointer; }
+
+input[type="range"] { width: 100%; height: 1.75rem; accent-color: var(--ruby); }
+#light { display: grid; grid-template-columns: 6.5rem 1fr; gap: 0 1rem; }
+#light-view { width: 6.5rem; height: 6.5rem; border: 1px solid var(--line); }
+#light label { display: block; color: var(--soft); font-size: .92rem; line-height: 1.2; }
+
+#numbers { margin-top: auto; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+#numbers div { display: flex; justify-content: space-between; gap: 1rem; padding: .28rem 0; border-bottom: 1px solid var(--line); }
+#numbers dt { color: var(--soft); }
+#numbers dd { font-weight: 700; }
+
+@media (max-width: 860px) {
+  header { flex-wrap: wrap; padding: 1rem 1.1rem .25rem; }
+  header p { order: 3; width: 100%; }
+  main { grid-template: "view" 52dvh "stages" auto "explain" auto "controls" auto / minmax(0, 1fr); padding: 0 1.1rem 1.5rem; }
+  #stages span { font-size: .82rem; }
+  #controls { margin-top: 1rem; }
+}

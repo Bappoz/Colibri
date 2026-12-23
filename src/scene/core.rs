@@ -89,13 +89,12 @@ impl Scene {
         self.drawables().count()
     }
 
-    /// Computes a conservative world-space bounding sphere for every drawable
-    /// mesh, including all vertices and their parent transforms.
+    /// World-space axis-aligned box around every drawable mesh, as its lowest
+    /// and highest corners.
     ///
-    /// The sphere is centered on the combined world-space AABB. Non-finite
+    /// Covers all vertices, with their parent transforms applied. Non-finite
     /// vertices are ignored; `None` means no finite drawable vertices exist.
-    /// A zero-radius result is valid but cannot be used to frame a camera.
-    pub fn bounding_sphere(&self, assets: &Assets) -> Option<(Vec3d, f64)> {
+    pub fn bounding_box(&self, assets: &Assets) -> Option<(Vec3d, Vec3d)> {
         let mut min = Vec3d::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut max = Vec3d::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         let mut found_vertex = false;
@@ -131,10 +130,17 @@ impl Scene {
             }
         }
 
-        if !found_vertex {
-            return None;
-        }
+        found_vertex.then_some((min, max))
+    }
 
+    /// Computes a conservative world-space bounding sphere for every drawable
+    /// mesh, including all vertices and their parent transforms.
+    ///
+    /// The sphere is centered on [`Scene::bounding_box`]; `None` means that
+    /// there is no box. A zero-radius result is valid but cannot be used to
+    /// frame a camera.
+    pub fn bounding_sphere(&self, assets: &Assets) -> Option<(Vec3d, f64)> {
+        let (min, max) = self.bounding_box(assets)?;
         let center = (min + max) * 0.5;
         let radius = ((max - min) * 0.5).length();
         (radius.is_finite()).then_some((center, radius))

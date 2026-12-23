@@ -2,6 +2,7 @@
   <img width="300" alt="colibri" src="https://github.com/user-attachments/assets/c9f6836e-5623-42c4-b955-27c0015587bd" />
   <h1>Colibri</h1>
   <p><strong>Uma engine de jogos ECS — 3D e 2D — escrita do zero em Rust, construída em etapas pequenas e demonstráveis.</strong></p>
+  <p><a href="https://bappoz.github.io/Colibri/"><strong>Abrir a demonstração no navegador</strong></a></p>
 </div>
 
 ---
@@ -58,6 +59,23 @@ O enquadramento automático leva em conta todas as primitivas e transforms da
 cena importada. A próxima prioridade é definir e registrar os próximos chunks
 de runtime e assets conforme a biblioteca avança.
 
+## No navegador
+
+A [demonstração](https://bappoz.github.io/Colibri/) roda a mesma engine em
+WebAssembly, em uma thread e sem WebGL. Ela para em cada etapa do quadro (arame,
+triângulos, distância, luz e imagem final), monta a cena triângulo por
+triângulo, mostra o que a luz enxerga e abre `.glb` ou `.obj` do seu computador
+sem enviar o arquivo a lugar nenhum.
+
+```bash
+rustup target add wasm32-unknown-unknown
+just web   # ou ./web/build.sh, que deixa a página em web/dist
+```
+
+A ligação com o JavaScript é um punhado de funções em `web/src/lib.rs`, sem
+gerador de código. Um `.gltf` com arquivos separados não abre ali, porque o
+navegador só entrega o arquivo escolhido; use `.glb`.
+
 ## Começar
 
 ```bash
@@ -67,7 +85,7 @@ cargo run --release -- --model scene.glb
 cargo run --release --example bench # benchmark headless
 ```
 
-Formatos reconhecidos por `--model`: `.obj`, `.gltf` e `.glb`. Um caminho
+Texturas podem ser PNG, JPEG, WebP, BMP ou TGA. Formatos reconhecidos por `--model`: `.obj`, `.gltf` e `.glb`. Um caminho
 relativo é interpretado a partir do diretório do projeto.
 
 ### Controles
@@ -130,6 +148,10 @@ let stats = renderer.render(&mut pixels, &scene, &assets);
 assert!(stats.pixels_shaded > 0);
 ```
 
+Sem janela, use `default-features = false`: saem `winit` e `softbuffer`, junto
+com o módulo `engine`, e o resto compila para qualquer alvo com `std`. Arquivos
+que já estão na memória entram por `Mesh::from_obj_bytes` e `spawn_gltf_bytes`.
+
 ## Organização
 
 ```text
@@ -141,6 +163,7 @@ src/
 ├── render/   clipping, rasterização e pipeline de frame
 └── scene/    câmera, luz, transforms, hierarquia e renderers
 examples/    benchmark headless
+web/         demonstração no navegador (WebAssembly)
 assets/      modelos e imagens de demonstração
 ```
 
@@ -150,9 +173,9 @@ junto ao código de matemática e rasterização que depende delas.
 ## Desenvolvimento e performance
 
 ```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 cargo run --release --example bench -- assets/cube.obj 200 1920 1080 1.1
 cargo run --release --example bench -- assets/teapot.obj 200 960 540 1.6 0 1024 # com sombras
 ```
@@ -175,6 +198,7 @@ atalhos para executar, formatar, analisar e medir o projeto.
 | Fundações | janela, loop, matemática e framebuffer | implementado |
 | Renderização | clipping, culling, iluminação, texturas e rasterização paralela | implementado |
 | Sombras | mapa de profundidade a partir da luz, com borda suavizada | implementado |
+| Navegador | biblioteca sem janela, WebAssembly e visualização das etapas | implementado |
 | Interação | input por frame e câmera livre | implementado |
 | Núcleo ECS | entidades geracionais, sparse sets, queries e sistemas | implementado |
 | Cena e assets | hierarquia, OBJ e importação glTF/GLB | implementado; importador em evolução |

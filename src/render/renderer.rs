@@ -40,11 +40,13 @@ use std::sync::Mutex;
 /// [`RenderOptions::debug_triangle_tint`] is on. Six colors is enough to make
 /// adjacent triangles of a cube face distinguishable.
 const DEBUG_TINTS: [u32; 6] = [
-    0x00FF0000, 0x0000FF00, 0x000000FF, 0x00FFFF00, 0x00FF00FF, 0x0000FFFF,
+    0x00E4_572E,
+    0x0017_9E9B,
+    0x00F2_B632,
+    0x002F_4B7C,
+    0x0076_A041,
+    0x00A0_5195,
 ];
-
-/// Color of the wireframe overlay.
-const WIREFRAME_COLOR: u32 = 0x00FFFFFF;
 
 /// How many bands each worker thread gets on average.
 ///
@@ -73,6 +75,8 @@ pub struct RenderOptions {
     pub debug_triangle_tint: bool,
     /// Draw triangle edges on top of the filled surface.
     pub wireframe: bool,
+    /// Color of those edges, `0x00RRGGBB`.
+    pub wireframe_color: u32,
     /// Worker threads for the raster stage. `0` asks the platform how many
     /// cores are available; `1` keeps everything on the calling thread.
     ///
@@ -86,6 +90,10 @@ pub struct RenderOptions {
     /// decides how sharp a shadow is. It costs a second, depth-only pass over
     /// the geometry and up to four map reads per lit pixel.
     pub shadow_map_size: usize,
+    /// Debug aid: stop after this many triangles have been handed to the
+    /// rasterizer. Raising it frame by frame shows the order in which the
+    /// image is built, and the depth test at work.
+    pub triangle_limit: Option<usize>,
 }
 
 impl Default for RenderOptions {
@@ -97,8 +105,10 @@ impl Default for RenderOptions {
             backface_culling: true,
             debug_triangle_tint: false,
             wireframe: false,
+            wireframe_color: 0x00FF_FFFF,
             threads: 0,
             shadow_map_size: 0,
+            triangle_limit: None,
         }
     }
 }
@@ -275,6 +285,11 @@ impl Renderer {
         &self.depth
     }
 
+    /// The scene as the light saw it in the most recent frame with shadows on.
+    pub fn shadow_map(&self) -> &ShadowMap {
+        &self.shadows
+    }
+
     /// Draws `scene` into `color`, which must hold at least
     /// `width * height` pixels.
     ///
@@ -325,6 +340,9 @@ impl Renderer {
                 &mut stats,
                 (width as f64, height as f64),
             );
+        }
+        if let Some(limit) = options.triangle_limit {
+            jobs.truncate(limit);
         }
         stats.triangles_drawn = jobs.len() as u64;
 
@@ -499,7 +517,7 @@ fn draw_band(
         };
 
         if options.wireframe {
-            draw_wireframe(&mut target, &vertices, WIREFRAME_COLOR);
+            draw_wireframe(&mut target, &vertices, options.wireframe_color);
         }
     }
     stats
@@ -856,6 +874,28 @@ mod tests {
         // Quadrado de lado 0,5 visto a 4 de distância: (0,5 * focal / 4)², ou
         // seja, perto de 110 pixels.
         assert!((90..=130).contains(&count), "{count} pixels de sombra");
+    }
+
+    /// O limite corta a lista de triângulos, e zero deixa a tela vazia.
+    #[test]
+    fn the_triangle_limit_stops_the_frame_early() {
+        let (scene, assets) = quad_scene();
+        let shaded = |triangle_limit| {
+            let mut renderer = Renderer::new(RenderOptions {
+                triangle_limit,
+                ..RenderOptions::default()
+            });
+            renderer.resize(64, 64);
+            let stats = renderer.render(&mut vec![0; 64 * 64], &scene, &assets);
+            (stats.triangles_drawn, stats.pixels_shaded)
+        };
+        let (all, whole) = shaded(None);
+        assert_eq!(all, 2);
+        assert_eq!(shaded(Some(0)), (0, 0));
+        let (one, half) = shaded(Some(1));
+        assert_eq!(one, 1);
+        assert!(half > 0 && half < whole);
+        assert_eq!(shaded(Some(99)), (all, whole));
     }
 
     /// Com sombras, a imagem também não depende do número de threads.

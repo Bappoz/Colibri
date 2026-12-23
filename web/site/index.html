@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Colibri: 3D sem placa de vídeo</title>
+  <meta name="description" content="Um renderizador 3D escrito do zero em Rust, desenhando cada pixel no processador, dentro do navegador.">
+  <meta name="theme-color" content="#e6ebe3">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 14 15 2 11 13z' fill='%23b0123b'/%3E%3Cpath d='M1 14 15 2 4 6z' fill='%23122a22'/%3E%3C/svg%3E">
+  <link rel="preload" href="familjen-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Colibri</h1>
+    <p data-t="lead"></p>
+    <nav>
+      <a href="https://github.com/Bappoz/Colibri" data-t="code"></a>
+      <button type="button" id="language"></button>
+    </nav>
+  </header>
+
+  <main>
+    <div id="view">
+      <canvas id="picture" tabindex="0" role="img"></canvas>
+      <p id="message" role="status"></p>
+    </div>
+
+    <fieldset id="stages">
+      <legend data-t="stages"></legend>
+    </fieldset>
+    <p id="explain" aria-live="polite"></p>
+
+    <section id="controls">
+      <fieldset id="models">
+        <legend data-t="model"></legend>
+        <div class="choices"></div>
+        <label class="file"><input type="file" id="file" accept=".glb,.gltf,.obj"><span data-t="open"></span></label>
+      </fieldset>
+
+      <fieldset>
+        <legend data-t="build"></legend>
+        <label for="limit" class="hidden" data-t="limit"></label>
+        <input type="range" id="limit" min="0" max="1000" value="1000">
+        <button type="button" id="play" data-t="play"></button>
+      </fieldset>
+
+      <fieldset id="light">
+        <legend data-t="light"></legend>
+        <canvas id="light-view" role="img"></canvas>
+        <div>
+          <label for="turn" data-t="turn"></label>
+          <input type="range" id="turn" min="-180" max="180" value="-50">
+          <label for="height" data-t="height"></label>
+          <input type="range" id="height" min="10" max="88" value="46">
+        </div>
+      </fieldset>
+
+      <fieldset id="scales">
+        <legend data-t="size"></legend>
+        <div class="choices"></div>
+      </fieldset>
+
+      <dl id="numbers">
+        <div><dt data-t="time"></dt><dd id="time"></dd></div>
+        <div><dt data-t="triangles"></dt><dd id="triangles"></dd></div>
+        <div><dt data-t="culled"></dt><dd id="culled"></dd></div>
+        <div><dt data-t="pixels"></dt><dd id="pixels"></dd></div>
+      </dl>
+    </section>
+  </main>
+  <noscript>Esta página precisa de JavaScript e WebAssembly. This page needs JavaScript and WebAssembly.</noscript>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

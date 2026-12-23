@@ -1,7 +1,9 @@
 //! Free-flying first-person camera.
 
+#[cfg(feature = "window")]
 use winit::keyboard::KeyCode;
 
+#[cfg(feature = "window")]
 use crate::engine::InputState;
 use crate::math::{Mat4x4, Vec3d};
 
@@ -174,6 +176,7 @@ impl Camera {
     /// * `Left Shift` — sprint multiplier.
     ///
     /// Displacement is scaled by `dt`, so speed is independent of frame rate.
+    #[cfg(feature = "window")]
     pub fn process_keyboard(&mut self, input: &InputState, speed: f64, dt: f64) {
         let sprint = if input.is_held(KeyCode::ShiftLeft) {
             3.0
