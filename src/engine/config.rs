@@ -5,6 +5,9 @@ use crate::render::RenderOptions;
 /// Default OBJ model loaded when `--model` is not given.
 pub const DEFAULT_MODEL: &str = "assets/cube.obj";
 
+/// Side of the shadow map when shadows are turned on, in texels.
+pub const SHADOW_MAP_SIZE: usize = 2048;
+
 /// Everything the engine reads from the command line.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -44,7 +47,7 @@ impl EngineConfig {
     /// Parses the configuration from command-line arguments, excluding the
     /// program name.
     ///
-    /// Hand-rolled rather than `clap`: the surface is five flags, and the
+    /// Hand-rolled rather than `clap`: the surface is six flags, and the
     /// project's rule is no dependency without a reason.
     ///
     /// Returns `Err` with a user-facing message on an unknown flag or a
@@ -62,6 +65,7 @@ impl EngineConfig {
                 "-t" | "--triangles" => config.render.debug_triangle_tint = true,
                 "-w" | "--wireframe" => config.render.wireframe = true,
                 "--no-cull" => config.render.backface_culling = false,
+                "-s" | "--shadows" => config.render.shadow_map_size = SHADOW_MAP_SIZE,
                 "--threads" => {
                     let value = next_value(&mut args, &arg)?;
                     config.render.threads = value
@@ -92,6 +96,7 @@ impl EngineConfig {
             "        --texture <PATH>   image file to sample [default: procedural checkerboard]\n",
             "    -t, --triangles        tint each triangle to expose the tessellation\n",
             "    -w, --wireframe        overlay triangle edges\n",
+            "    -s, --shadows          cast shadows from the light\n",
             "        --no-cull          disable back-face culling\n",
             "        --threads <N>      raster worker threads [default: one per core]\n",
             "    -h, --help             print this message\n\n",
@@ -101,6 +106,7 @@ impl EngineConfig {
             "    F                      toggle wireframe\n",
             "    C                      toggle back-face culling\n",
             "    T                      toggle per-triangle tint\n",
+            "    G                      toggle shadows\n",
             "    R                      reset the camera\n",
             "    Esc                    quit\n",
         )
@@ -159,6 +165,15 @@ mod tests {
     }
 
     /// Flag desconhecida vira erro com o texto de uso, não panic.
+    #[test]
+    fn shadows_are_off_until_asked_for() {
+        assert_eq!(parse(&[]).unwrap().unwrap().render.shadow_map_size, 0);
+        for flag in ["-s", "--shadows"] {
+            let config = parse(&[flag]).unwrap().unwrap();
+            assert_eq!(config.render.shadow_map_size, SHADOW_MAP_SIZE);
+        }
+    }
+
     #[test]
     fn unknown_flag_is_an_error() {
         let err = parse(&["--nope"]).unwrap_err();

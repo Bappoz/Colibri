@@ -99,10 +99,9 @@ impl Texture {
         let mut pixels = Vec::with_capacity(pixel_count);
         for pixel in image.pixels.chunks_exact(bytes_per_pixel) {
             let mut color = [0u8; 4];
-            for channel in 0..channels {
-                let start = channel * bytes_per_channel;
-                color[channel] =
-                    gltf_channel_to_u8(&pixel[start..start + bytes_per_channel], image.format);
+            let samples = pixel.chunks_exact(bytes_per_channel);
+            for (value, sample) in color.iter_mut().zip(samples) {
+                *value = gltf_channel_to_u8(sample, image.format);
             }
 
             // Single-channel and luminance-alpha formats are grayscale.

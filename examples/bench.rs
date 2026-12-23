@@ -13,7 +13,10 @@
 //! cargo run --release --example bench -- assets/cube.obj 200 1920 1080 1.1 1 # ...and threads
 //! ```
 //!
-//! The last argument is the camera distance as a multiple of the model's
+//! After the threads comes the side of the shadow map; `0`, the default, renders
+//! without shadows.
+//!
+//! The zoom argument is the camera distance as a multiple of the model's
 //! bounding radius: `2.5` frames the whole model, `1.1` puts the camera right
 //! up against it. The low-zoom case is the one worth optimizing — it is what
 //! the engine does when you fly into the geometry.
@@ -38,6 +41,8 @@ const DEFAULT_FRAMES: usize = 120;
 const DEFAULT_ZOOM: f64 = 2.5;
 /// Raster worker threads; `0` asks the platform for the core count.
 const DEFAULT_THREADS: usize = 0;
+/// Side of the shadow map; `0` turns shadows off.
+const DEFAULT_SHADOW_MAP: usize = 0;
 /// Model used when no path is given.
 const DEFAULT_MODEL: &str = "assets/teapot.obj";
 
@@ -52,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => DEFAULT_ZOOM,
     };
     let threads: usize = parse_or(args.next(), DEFAULT_THREADS)?;
+    let shadow_map_size: usize = parse_or(args.next(), DEFAULT_SHADOW_MAP)?;
 
     let mut assets = Assets::new();
     let mesh = assets.load_mesh(&model)?;
@@ -70,6 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut renderer = Renderer::new(RenderOptions {
         threads,
+        shadow_map_size,
         ..RenderOptions::default()
     });
     renderer.resize(width, height);
@@ -93,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("viewport         {width}x{height}");
     println!("camera distance  {distance:.2} ({zoom:.2}x bounding radius)");
     println!("raster threads   {}", renderer.threads());
+    println!("shadow map       {shadow_map_size}");
     println!("frames           {frames}");
     println!("frame time       {per_frame_ms:.2} ms");
     println!("throughput       {:.1} fps", 1000.0 / per_frame_ms);

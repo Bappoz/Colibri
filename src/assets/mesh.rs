@@ -1,8 +1,14 @@
 //! Indexed triangle meshes and `.obj` loading.
 
+use std::collections::HashMap;
+
 use crate::error::{Error, Result};
 use crate::math::Vec3d;
 use gltf::{Buffer, Primitive};
+
+/// Cosine of the widest angle (60°) between two copies of a vertex that still
+/// counts as one smooth surface; see [`Mesh::compute_vertex_normals`].
+const SEAM_ANGLE_COS: f64 = 0.5;
 
 /// A single mesh vertex.
 ///
@@ -159,6 +165,12 @@ impl Mesh {
     /// normalized at the end. The cross product is left unnormalized on
     /// purpose: its magnitude is twice the triangle area, so large faces
     /// weigh more than slivers — the usual area-weighted average.
+    ///
+    /// Vertices repeated at the same position are smoothed together when their
+    /// normals are within 60° of each other. Files repeat them
+    /// along the border between two patches, and averaging each copy over its
+    /// own side alone draws a lighting seam there. A wider angle is taken as a
+    /// real crease and left sharp.
     pub fn compute_vertex_normals(&mut self) {
         let mut accumulated = vec![Vec3d::ZERO; self.vertices.len()];
 
@@ -176,7 +188,25 @@ impl Mesh {
             accumulated[i2] += face_normal;
         }
 
-        for (vertex, normal) in self.vertices.iter_mut().zip(accumulated) {
+        let mut copies: HashMap<[u32; 3], Vec<usize>> = HashMap::new();
+        for (index, vertex) in self.vertices.iter().enumerate() {
+            // Adding zero turns `-0.0` into `0.0`, which have different bits.
+            let key = vertex.position.map(|c| (c + 0.0).to_bits());
+            copies.entry(key).or_default().push(index);
+        }
+        let mut smoothed = accumulated.clone();
+        for group in copies.values().filter(|group| group.len() > 1) {
+            for &i in group {
+                let own = accumulated[i].normalize();
+                for &j in group.iter().filter(|&&j| j != i) {
+                    if own.dot(&accumulated[j].normalize()) > SEAM_ANGLE_COS {
+                        smoothed[i] += accumulated[j];
+                    }
+                }
+            }
+        }
+
+        for (vertex, normal) in self.vertices.iter_mut().zip(smoothed) {
             let n = normal.normalize();
             vertex.normal = [n.x() as f32, n.y() as f32, n.z() as f32];
         }
@@ -346,6 +376,52 @@ mod tests {
         for v in &quad.vertices {
             assert!((v.normal[2] - 1.0).abs() < 1e-6, "normal: {:?}", v.normal);
         }
+    }
+
+    /// Dois quads dobrados pelo ângulo dado, com os vértices da dobra repetidos.
+    fn folded(degrees: f32) -> Mesh {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let vertex = |position| Vertex {
+            position,
+            normal: [0.0; 3],
+            uv: [0.0; 2],
+        };
+        let mut mesh = Mesh {
+            vertices: vec![
+                vertex([-1.0, 0.0, 0.0]),
+                vertex([0.0, 0.0, 0.0]),
+                vertex([0.0, 1.0, 0.0]),
+                vertex([-1.0, 1.0, 0.0]),
+                vertex([0.0, 0.0, 0.0]),
+                vertex([cos, 0.0, -sin]),
+                vertex([cos, 1.0, -sin]),
+                vertex([-0.0, 1.0, 0.0]),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+        };
+        mesh.compute_vertex_normals();
+        mesh
+    }
+
+    /// Uma curva suave não ganha emenda por ter vértices repetidos.
+    #[test]
+    fn repeated_vertices_on_a_smooth_surface_share_their_normal() {
+        let mesh = folded(30.0);
+        for (left, right) in [(1, 4), (2, 7)] {
+            let (a, b) = (mesh.vertices[left].normal, mesh.vertices[right].normal);
+            for axis in 0..3 {
+                assert!((a[axis] - b[axis]).abs() < 1e-6, "{a:?} x {b:?}");
+            }
+            assert!(a[0] > 0.1, "a média fica entre as duas faces: {a:?}");
+        }
+    }
+
+    /// Uma quina de verdade continua viva.
+    #[test]
+    fn repeated_vertices_on_a_sharp_edge_stay_apart() {
+        let mesh = folded(90.0);
+        assert!((mesh.vertices[1].normal[2] - 1.0).abs() < 1e-6);
+        assert!((mesh.vertices[4].normal[0] - 1.0).abs() < 1e-6);
     }
 
     /// Arquivo inexistente vira erro com o caminho, não panic.
