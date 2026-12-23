@@ -149,7 +149,7 @@ impl Texture {
     ///
     /// If `pixels` does not hold exactly `width * height` texels — an
     /// inconsistency the sampler cannot detect later.
-    fn from_pixels(width: u32, height: u32, pixels: Vec<u32>) -> Self {
+    pub fn from_pixels(width: u32, height: u32, pixels: Vec<u32>) -> Self {
         assert_eq!(
             pixels.len(),
             (width * height) as usize,

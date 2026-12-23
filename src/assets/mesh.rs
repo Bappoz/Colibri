@@ -4,11 +4,21 @@ use std::collections::HashMap;
 
 use crate::error::{Error, Result};
 use crate::math::Vec3d;
-use gltf::{Buffer, Primitive};
+use gltf::accessor::Dimensions;
+use gltf::{Accessor, Buffer, Primitive, Semantic};
 
 /// Cosine of the widest angle (60°) between two copies of a vertex that still
 /// counts as one smooth surface; see [`Mesh::compute_vertex_normals`].
 const SEAM_ANGLE_COS: f64 = 0.5;
+
+/// How `.obj` files are read: one index per vertex, because the rasterizer
+/// wants a single stream and not the three parallel ones the format allows.
+const OBJ_OPTIONS: tobj::LoadOptions = tobj::LoadOptions {
+    single_index: true,
+    triangulate: true,
+    ignore_points: false,
+    ignore_lines: false,
+};
 
 /// A single mesh vertex.
 ///
@@ -49,17 +59,27 @@ impl Mesh {
     ///   ([`Mesh::compute_vertex_normals`]);
     /// * no `vt` — UVs default to `(0, 0)`, which samples one flat texel.
     pub fn load_from_obj(path: &str) -> Result<Self> {
-        let (models, _materials) = tobj::load_obj(
-            path,
-            &tobj::LoadOptions {
-                // One index per vertex: the rasterizer wants a single stream,
-                // not the three parallel ones the format allows.
-                single_index: true,
-                triangulate: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| Error::MeshLoad {
+        let models = tobj::load_obj(path, &OBJ_OPTIONS).map(|(models, _materials)| models);
+        Self::from_obj_models(path, models)
+    }
+
+    /// Like [`Mesh::load_from_obj`], for a file already in memory. `name` only
+    /// appears in error messages.
+    pub fn from_obj_bytes(name: &str, mut bytes: &[u8]) -> Result<Self> {
+        // Materials live in a separate file and are not used, so any request
+        // for one is answered with an empty list.
+        let no_materials = |_: &std::path::Path| Ok(Default::default());
+        let models = tobj::load_obj_buf(&mut bytes, &OBJ_OPTIONS, no_materials)
+            .map(|(models, _materials)| models);
+        Self::from_obj_models(name, models)
+    }
+
+    /// Merges what the `.obj` parser returned into one mesh.
+    fn from_obj_models(
+        path: &str,
+        models: std::result::Result<Vec<tobj::Model>, tobj::LoadError>,
+    ) -> Result<Self> {
+        let models = models.map_err(|e| Error::MeshLoad {
             path: path.to_string(),
             reason: e.to_string(),
         })?;
@@ -274,6 +294,21 @@ impl Mesh {
             ));
         }
 
+        for (semantic, accessor) in primitive.attributes() {
+            let expected = match semantic {
+                Semantic::Positions | Semantic::Normals => Dimensions::Vec3,
+                Semantic::TexCoords(0) => Dimensions::Vec2,
+                _ => continue, // never read
+            };
+            let float_only = expected == Dimensions::Vec3;
+            check_accessor(&accessor, expected, float_only)
+                .map_err(|reason| format!("{semantic:?} {reason}"))?;
+        }
+        if let Some(accessor) = primitive.indices() {
+            check_accessor(&accessor, Dimensions::Scalar, false)
+                .map_err(|reason| format!("index list {reason}"))?;
+        }
+
         let reader = primitive.reader(get_buffer_data);
         let positions: Vec<[f32; 3]> = reader
             .read_positions()
@@ -352,6 +387,48 @@ impl Mesh {
     }
 }
 
+/// Checks that an accessor describes what the reader is about to assume.
+///
+/// The `gltf` crate only asserts these in debug builds: a file with the wrong
+/// type would bring a debug build down, and be read as garbage by a release
+/// one.
+fn check_accessor(
+    accessor: &Accessor<'_>,
+    dimensions: Dimensions,
+    float_only: bool,
+) -> std::result::Result<(), String> {
+    use gltf::accessor::DataType;
+
+    let data_type = accessor.data_type();
+    let scalar = dimensions == Dimensions::Scalar;
+    let type_is_valid = match data_type {
+        DataType::F32 => !scalar,
+        DataType::U8 | DataType::U16 => !float_only,
+        DataType::U32 => scalar,
+        DataType::I8 | DataType::I16 => false,
+    };
+    if accessor.dimensions() != dimensions || !type_is_valid {
+        return Err(format!(
+            "has the unsupported type {:?} of {data_type:?}",
+            accessor.dimensions()
+        ));
+    }
+    if accessor.count() == 0 || accessor.sparse().is_some_and(|sparse| sparse.count() == 0) {
+        return Err("is empty".to_string());
+    }
+    if let Some(view) = accessor.view() {
+        let stride = view.stride().unwrap_or(accessor.size());
+        let end = stride
+            .checked_mul(accessor.count() - 1)
+            .and_then(|bytes| bytes.checked_add(accessor.offset()))
+            .and_then(|bytes| bytes.checked_add(accessor.size()));
+        if stride < accessor.size() || end.is_none_or(|end| end > view.length()) {
+            return Err("reaches past the end of its buffer view".to_string());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +499,16 @@ mod tests {
         let mesh = folded(90.0);
         assert!((mesh.vertices[1].normal[2] - 1.0).abs() < 1e-6);
         assert!((mesh.vertices[4].normal[0] - 1.0).abs() < 1e-6);
+    }
+
+    /// O mesmo arquivo, lido do disco ou da memória, gera a mesma malha.
+    #[test]
+    fn a_mesh_in_memory_matches_the_one_on_disk() {
+        const PATH: &str = "assets/teapot.obj";
+        let from_disk = Mesh::load_from_obj(PATH).unwrap();
+        let from_memory = Mesh::from_obj_bytes("bule", &std::fs::read(PATH).unwrap()).unwrap();
+        assert_eq!(from_disk.vertices, from_memory.vertices);
+        assert_eq!(from_disk.indices, from_memory.indices);
     }
 
     /// Arquivo inexistente vira erro com o caminho, não panic.

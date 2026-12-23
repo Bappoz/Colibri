@@ -3,9 +3,32 @@ name = "colibri"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = ["web"]
+
+[features]
+default = ["window"]
+# Janela, input e apresentação. Sem ela sobra a biblioteca que desenha num
+# buffer de pixels, que compila para qualquer alvo com `std`, inclusive wasm32.
+window = ["dep:winit", "dep:softbuffer"]
+
+[[bin]]
+name = "colibri"
+path = "src/main.rs"
+required-features = ["window"]
+
 [dependencies]
-winit = "0.30.13"
-softbuffer = "0.4"
-tobj = "4.0.4"
-image = "0.25.10"
+winit = { version = "0.30.13", optional = true }
+softbuffer = { version = "0.4", optional = true }
+# Sem `ahash`, que pede uma fonte de aleatoriedade que o wasm32 não tem.
+tobj = { version = "4.0.4", default-features = false }
+# Só os formatos que aparecem como textura; o conjunto padrão traz codecs de
+# vídeo inteiros e domina o tempo de compilação.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tga"] }
 gltf = "1.4"
+
+# Transforma em número cada pixel que a engine desenha; vale a pena otimizar
+# através das fronteiras dos crates.
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -13,7 +13,7 @@ pub mod gltf_imports;
 pub mod mesh;
 pub mod texture;
 
-pub use gltf_imports::spawn_gltf_scene;
+pub use gltf_imports::{spawn_gltf_bytes, spawn_gltf_scene};
 pub use mesh::{Mesh, Vertex};
 pub use texture::Texture;
 

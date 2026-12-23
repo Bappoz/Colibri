@@ -120,6 +120,12 @@ impl ShadowMap {
         true
     }
 
+    /// The depths themselves, row-major, `size * size` of them: `[-1, 1]` from
+    /// nearest to farthest from the light, infinity where nothing was hit.
+    pub fn depth(&self) -> &[f32] {
+        &self.depth
+    }
+
     /// Converts a world-space point to map coordinates, ready to be
     /// interpolated and handed to [`ShadowMap::visibility`].
     #[inline]

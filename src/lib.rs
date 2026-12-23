@@ -59,6 +59,7 @@
 
 pub mod assets;
 pub mod ecs;
+#[cfg(feature = "window")]
 pub mod engine;
 pub mod error;
 pub mod math;

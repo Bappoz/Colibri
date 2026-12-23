@@ -28,7 +28,71 @@ pub fn spawn_gltf_scene(
     path: &str,
     fallback_texture: TextureHandle,
 ) -> Result<Vec<Entity>> {
-    let (document, buffers, images) = gltf::import(path).map_err(|e| Error::GltfLoad {
+    let base = std::path::Path::new(path).parent();
+    let imported = gltf::Gltf::open(path).and_then(|file| read_contents(file, base));
+    spawn_imported(scene, assets, path, imported, fallback_texture)
+}
+
+/// Like [`spawn_gltf_scene`], for a file already in memory.
+///
+/// `name` only appears in error messages. There is no directory to look in, so
+/// buffers and images must be embedded: a `.glb`, or a `.gltf` with data URIs.
+pub fn spawn_gltf_bytes(
+    scene: &mut Scene,
+    assets: &mut Assets,
+    name: &str,
+    bytes: &[u8],
+    fallback_texture: TextureHandle,
+) -> Result<Vec<Entity>> {
+    let imported = gltf::Gltf::from_slice(bytes).and_then(|file| read_contents(file, None));
+    spawn_imported(scene, assets, name, imported, fallback_texture)
+}
+
+/// What the `gltf` crate hands back: the document, its buffers and its images.
+type Imported = (
+    gltf::Document,
+    Vec<gltf::buffer::Data>,
+    Vec<gltf::image::Data>,
+);
+
+/// Reads the buffers and images a document refers to, relative to `base`.
+///
+/// Same steps as [`gltf::import`], plus one check in the middle: the crate
+/// slices the buffers by the sizes the file declares, and a file that lies
+/// about them would bring the program down.
+fn read_contents(file: gltf::Gltf, base: Option<&std::path::Path>) -> gltf::Result<Imported> {
+    let gltf::Gltf { document, blob } = file;
+    let buffers = gltf::import_buffers(&document, base, blob)?;
+    let truthful = document.views().all(|view| {
+        let end = view.offset().checked_add(view.length());
+        end.is_some_and(|end| end <= buffers[view.buffer().index()].len())
+    });
+    if !truthful {
+        return Err(gltf::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "a buffer view reaches past the end of its buffer",
+        )));
+    }
+    // Without a base directory the crate refuses every image URI, including
+    // the ones that carry the image itself. Those need no directory.
+    let embedded = document.images().all(|image| match image.source() {
+        gltf::image::Source::Uri { uri, .. } => uri.starts_with("data:"),
+        gltf::image::Source::View { .. } => true,
+    });
+    let base = base.or(embedded.then_some(std::path::Path::new("")));
+    let images = gltf::import_images(&document, base, &buffers)?;
+    Ok((document, buffers, images))
+}
+
+/// Spawns the default scene of a file the `gltf` crate has read.
+fn spawn_imported(
+    scene: &mut Scene,
+    assets: &mut Assets,
+    path: &str,
+    imported: gltf::Result<Imported>,
+    fallback_texture: TextureHandle,
+) -> Result<Vec<Entity>> {
+    let (document, buffers, images) = imported.map_err(|e| Error::GltfLoad {
         path: path.to_string(),
         reason: e.to_string(),
     })?;
@@ -365,6 +429,78 @@ fn identity_quaternion_becomes_no_rotation() {
 fn invalid_quaternions_are_refused() {
     assert_eq!(quaternion_to_euler([0.0; 4]), None);
     assert_eq!(quaternion_to_euler([f32::NAN, 0.0, 0.0, 1.0]), None);
+}
+
+/// O mesmo arquivo, lido do disco ou da memória, gera a mesma cena.
+#[test]
+fn a_scene_in_memory_matches_the_one_on_disk() {
+    const PATH: &str = "src/assets/tests/two_node_triangle.gltf";
+    let spawn = |from_disk: bool| {
+        let (mut scene, mut assets) = (Scene::new(), Assets::new());
+        let texture = assets.add_texture(Texture::white());
+        let spawned = if from_disk {
+            spawn_gltf_scene(&mut scene, &mut assets, PATH, texture)
+        } else {
+            let bytes = std::fs::read(PATH).unwrap();
+            spawn_gltf_bytes(&mut scene, &mut assets, "memória", &bytes, texture)
+        }
+        .unwrap();
+        (spawned, scene.bounding_box(&assets))
+    };
+    assert_eq!(spawn(true), spawn(false));
+}
+
+/// Bytes que não são glTF viram erro com o nome dado, não panic.
+#[test]
+fn garbage_in_memory_is_an_error() {
+    for bytes in [&b""[..], b"glTF", b"{}", &[0xFF; 64]] {
+        let (mut scene, mut assets) = (Scene::new(), Assets::new());
+        let texture = assets.add_texture(Texture::white());
+        let error = spawn_gltf_bytes(&mut scene, &mut assets, "lixo.glb", bytes, texture);
+        assert!(error.unwrap_err().to_string().contains("lixo.glb"));
+    }
+}
+
+/// Números trocados ao acaso na descrição da cena: erro ou cena, nunca panic.
+#[test]
+fn files_that_lie_about_their_sizes_never_panic() {
+    let original = std::fs::read("web/site/models/avocado.glb").unwrap();
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % bound as u64) as usize
+    };
+    let json = u32::from_le_bytes(original[12..16].try_into().unwrap()) as usize;
+    // Só dígitos: o JSON continua válido, mas índices, tamanhos e posições
+    // passam a mentir.
+    let digits: Vec<_> = (20..20 + json)
+        .filter(|&i| original[i].is_ascii_digit())
+        .collect();
+
+    let (mut loaded, mut refused) = (0, 0);
+    for _ in 0..150 {
+        let mut bytes = original.clone();
+        for _ in 0..=next(2) {
+            bytes[digits[next(digits.len())]] = b'0' + next(10) as u8;
+        }
+        // O validador da própria `gltf` 1.4.1 entra em panic com alguns índices
+        // fora da lista. Isso acontece antes do código daqui.
+        if std::panic::catch_unwind(|| gltf::Gltf::from_slice(&bytes).is_ok()).is_err() {
+            continue;
+        }
+        let (mut scene, mut assets) = (Scene::new(), Assets::new());
+        let texture = assets.add_texture(Texture::white());
+        match spawn_gltf_bytes(&mut scene, &mut assets, "trocado", &bytes, texture) {
+            Ok(_) => loaded += 1,
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(
+        loaded > 20 && refused > 20,
+        "{loaded} abertos, {refused} recusados"
+    );
 }
 
 #[test]

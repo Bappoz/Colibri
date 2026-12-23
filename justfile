@@ -17,14 +17,19 @@ bench *ARGS:
     cargo run --release --example bench -- {{ARGS}}
 
 test:
-    cargo test
+    cargo test --workspace
+
+# Monta a demonstração do navegador e serve em http://localhost:8000.
+web:
+    ./web/build.sh
+    python3 -m http.server 8000 -d web/dist
 
 fmt:
-    cargo fmt
+    cargo fmt --all
 
 lint:
-    cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
 
 # Documentação da lib, com os itens privados de fora.
 doc:
