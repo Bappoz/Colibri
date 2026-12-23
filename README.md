@@ -213,3 +213,10 @@ atalhos para executar, formatar, analisar e medir o projeto.
 3. Implementar para entender: matemática e ECS permanecem próprios enquanto
    forem parte do objetivo de aprendizado.
 4. Medir antes de afirmar desempenho.
+
+## Licença
+
+Código sob a licença [MIT](LICENSE). Ela não cobre os modelos e texturas de
+exemplo em `assets/`. Os modelos e a fonte da página seguem as licenças
+indicadas em [`CREDITS.md`](web/site/models/CREDITS.md) e
+[`familjen-grotesk.LICENSE.txt`](web/site/familjen-grotesk.LICENSE.txt).
