@@ -156,13 +156,15 @@ fn spawn_mesh_primitives(
     let mesh_index = mesh.index();
     for primitive in mesh.primitives() {
         let primitive_index = primitive.index();
-        let imported_mesh = Mesh::from_gltf_primitive(&primitive, get_buffer_data.clone())
-            .map_err(|reason| Error::GltfPrimitive {
-                path: path.to_string(),
-                node: node.name().unwrap_or("<unnamed>").to_string(),
-                mesh_index,
-                primitive_index,
-                reason,
+        let imported_mesh =
+            Mesh::from_gltf_primitive(&primitive, get_buffer_data).map_err(|reason| {
+                Error::GltfPrimitive {
+                    path: path.to_string(),
+                    node: node.name().unwrap_or("<unnamed>").to_string(),
+                    mesh_index,
+                    primitive_index,
+                    reason,
+                }
             })?;
         let mesh_handle: MeshHandle = assets.add_mesh(imported_mesh);
         let renderer = renderer_for_primitive(
@@ -302,6 +304,67 @@ fn quaternion_to_euler(rotation: [f32; 4]) -> Option<Vec3d> {
     };
 
     Some(Vec3d::new(pitch, yaw, roll))
+}
+
+/// Gira `v` pelo quaternion `[x, y, z, w]` direto pela definição
+/// (`v + 2w(q × v) + 2q × (q × v)`), sem passar por matriz nem por Euler.
+#[cfg(test)]
+fn rotate_by_quaternion([x, y, z, w]: [f64; 4], v: Vec3d) -> Vec3d {
+    let q = Vec3d::new(x, y, z);
+    let t = q.cross(&v) * 2.0;
+    v + t * w + q.cross(&t)
+}
+
+/// Eixos isolados, combinações, trava de cardã (pitch de ±90°) e quaternions
+/// sem normalizar: a matriz do `Transform` gira os três eixos como o arquivo.
+#[test]
+fn quaternion_rotations_survive_the_conversion() {
+    let axes = [
+        Vec3d::new(1.0, 0.0, 0.0),
+        Vec3d::new(0.0, 1.0, 0.0),
+        Vec3d::new(0.0, 0.0, 1.0),
+    ];
+    let directions = [
+        axes[0],
+        axes[1],
+        axes[2],
+        Vec3d::new(1.0, 1.0, 0.0),
+        Vec3d::new(-1.0, 2.0, 0.5),
+        Vec3d::new(0.3, -0.2, -1.0),
+    ];
+    for axis in directions.map(|direction| direction.normalize()) {
+        for degrees in [-180.0_f64, -90.0, -37.0, 0.0, 12.5, 90.0, 135.0, 180.0] {
+            for length in [1.0, 2.5] {
+                let (sin, cos) = (degrees.to_radians() / 2.0).sin_cos();
+                let quaternion = [axis.x() * sin, axis.y() * sin, axis.z() * sin, cos];
+
+                let euler = quaternion_to_euler(quaternion.map(|c| (c * length) as f32))
+                    .expect("quaternion válido");
+                let matrix = Transform::IDENTITY.with_rotation(euler).matrix();
+
+                for v in axes {
+                    let expected = rotate_by_quaternion(quaternion, v);
+                    let error = (matrix.transform_direction(v) - expected).length();
+                    // Perto de ±90° de pitch o arco-seno amplia o
+                    // arredondamento do `f32` do arquivo para ~3e-4.
+                    assert!(error < 1e-3, "{degrees}° em {axis:?}: erro {error}");
+                }
+            }
+        }
+    }
+}
+
+/// Sem rotação, os ângulos saem exatamente zero.
+#[test]
+fn identity_quaternion_becomes_no_rotation() {
+    assert_eq!(quaternion_to_euler([0.0, 0.0, 0.0, 1.0]), Some(Vec3d::ZERO));
+}
+
+/// Quaternion nulo ou com `NaN` não representa rotação nenhuma.
+#[test]
+fn invalid_quaternions_are_refused() {
+    assert_eq!(quaternion_to_euler([0.0; 4]), None);
+    assert_eq!(quaternion_to_euler([f32::NAN, 0.0, 0.0, 1.0]), None);
 }
 
 #[test]

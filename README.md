@@ -19,6 +19,11 @@ estão implementados. O caminho principal não usa GPU.
 
 - Rasterizador de CPU com clipping, back-face culling, z-buffer, UV com correção
   de perspectiva, textura e iluminação difusa direcional com ambiente.
+- Sombras por *shadow map*: a cena é desenhada antes do ponto de vista da luz,
+  só em profundidade, e cada pixel consulta esse mapa. Desligadas por padrão.
+- Vértices encaixados numa grade de 1/256 de pixel, como nas placas de vídeo:
+  triângulos vizinhos não deixam furos entre si, e a imagem é idêntica com
+  qualquer número de threads.
 - Estágio de geometria separado do rasterizador paralelo por faixas de pixels;
   `RenderStats` expõe contadores por frame para avaliar o trabalho.
 - Câmera FPS e input acumulado; movimento é escalado por `dt`, mouse é consumido
@@ -35,6 +40,9 @@ estão implementados. O caminho principal não usa GPU.
 
 ### Limitações conhecidas
 
+- O mapa de sombras cobre a cena inteira com uma resolução só. Numa cena grande
+  a borda das sombras fica serrilhada; dividir o mapa por distância é o próximo
+  passo natural.
 - Matrizes singulares (por exemplo, escala zero em um eixo) não têm uma
   transformação de normais definida; esses objetos recebem iluminação ambiente.
 - Materiais são renderizados como opacos; só cor base, textura e UV set 0 são
@@ -71,6 +79,7 @@ relativo é interpretado a partir do diretório do projeto.
 | `F` | liga/desliga wireframe |
 | `C` | liga/desliga back-face culling |
 | `T` | liga/desliga tint por triângulo |
+| `G` | liga/desliga sombras |
 | `R` | reseta a câmera |
 | `H` | imprime ajuda e controles no terminal |
 | `Esc` | sai |
@@ -82,6 +91,7 @@ relativo é interpretado a partir do diretório do projeto.
     --texture <PATH>  imagem para amostrar [padrão: xadrez procedural]
 -t, --triangles       colore triângulos para expor a tesselação
 -w, --wireframe       desenha arestas sobre as faces
+-s, --shadows         projeta sombras a partir da luz
     --no-cull         desliga back-face culling
     --threads <N>     threads do rasterizador [padrão: uma por core]
 -h, --help            mostra ajuda
@@ -144,10 +154,11 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run --release --example bench -- assets/cube.obj 200 1920 1080 1.1
+cargo run --release --example bench -- assets/teapot.obj 200 960 540 1.6 0 1024 # com sombras
 ```
 
 O benchmark é headless e aceita `[modelo] [frames] [largura] [altura] [zoom]
-[threads]`. Zoom é a distância da câmera em múltiplos do raio do modelo; zoom
+[threads] [mapa de sombras]`. Zoom é a distância da câmera em múltiplos do raio do modelo; zoom
 baixo testa o caso em que a geometria ocupa grande parte da tela.
 
 Meça em `--release` antes de afirmar que uma otimização melhorou o desempenho.
@@ -163,6 +174,7 @@ atalhos para executar, formatar, analisar e medir o projeto.
 |---|---|---|
 | Fundações | janela, loop, matemática e framebuffer | implementado |
 | Renderização | clipping, culling, iluminação, texturas e rasterização paralela | implementado |
+| Sombras | mapa de profundidade a partir da luz, com borda suavizada | implementado |
 | Interação | input por frame e câmera livre | implementado |
 | Núcleo ECS | entidades geracionais, sparse sets, queries e sistemas | implementado |
 | Cena e assets | hierarquia, OBJ e importação glTF/GLB | implementado; importador em evolução |

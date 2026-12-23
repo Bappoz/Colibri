@@ -28,7 +28,10 @@
 use crate::assets::{Assets, TextureHandle};
 use crate::math::{Mat4x4, Vec3d};
 use crate::render::clip::{ClipVertex, clip_near, trivial_reject};
-use crate::render::raster::{ScreenVertex, draw_wireframe, fill_triangle, signed_area};
+use crate::render::raster::{
+    ScreenVertex, draw_wireframe, fill_triangle, fill_triangle_shadowed, signed_area,
+};
+use crate::render::shadow::ShadowMap;
 use crate::render::target::RenderTarget;
 use crate::scene::{MeshRenderer, Scene, Transform, world_matrix};
 use std::sync::Mutex;
@@ -77,10 +80,17 @@ pub struct RenderOptions {
     /// to disjoint bands of the framebuffer, so the result does not depend on
     /// this value.
     pub threads: usize,
+    /// Side of the shadow map, in texels, or `0` for no shadows.
+    ///
+    /// The map covers the bounding sphere of the whole scene, so this is what
+    /// decides how sharp a shadow is. It costs a second, depth-only pass over
+    /// the geometry and up to four map reads per lit pixel.
+    pub shadow_map_size: usize,
 }
 
 impl Default for RenderOptions {
-    /// Black background, culling on, no debug overlay, one worker per core.
+    /// Black background, culling on, no debug overlay, one worker per core, no
+    /// shadows.
     fn default() -> Self {
         Self {
             clear_color: 0x0000_0000,
@@ -88,6 +98,7 @@ impl Default for RenderOptions {
             debug_triangle_tint: false,
             wireframe: false,
             threads: 0,
+            shadow_map_size: 0,
         }
     }
 }
@@ -187,6 +198,8 @@ pub struct Renderer {
     jobs: Vec<RasterJob>,
     /// Worker count resolved from [`RenderOptions::threads`], never zero.
     threads: usize,
+    /// The scene seen from the light, when shadows are on.
+    shadows: ShadowMap,
     /// Counters from the most recent frame.
     stats: RenderStats,
     /// Debug and culling switches.
@@ -204,6 +217,7 @@ impl Renderer {
             vertex_cache: Vec::new(),
             jobs: Vec::new(),
             threads: resolve_threads(options.threads),
+            shadows: ShadowMap::default(),
             stats: RenderStats::default(),
             options,
         }
@@ -255,6 +269,12 @@ impl Renderer {
         self.stats
     }
 
+    /// Depth of the most recent frame, row-major: normalized device `z` in
+    /// `[-1, 1]`, or infinity where nothing was drawn.
+    pub fn depth(&self) -> &[f32] {
+        &self.depth
+    }
+
     /// Draws `scene` into `color`, which must hold at least
     /// `width * height` pixels.
     ///
@@ -269,6 +289,13 @@ impl Renderer {
 
         let options = self.options;
         let (width, height) = (self.width, self.height);
+
+        // --- shadow pass ------------------------------------------------
+        let shadowed = options.shadow_map_size > 0
+            && self
+                .shadows
+                .render(scene, assets, options.shadow_map_size, self.threads);
+        let shadows = shadowed.then_some(&self.shadows);
 
         // --- geometry stage ---------------------------------------------
         // Moved out so the scratch buffers and the depth buffer can be
@@ -294,6 +321,7 @@ impl Renderer {
                 assets,
                 &view_projection,
                 &options,
+                shadows,
                 &mut stats,
                 (width as f64, height as f64),
             );
@@ -302,7 +330,14 @@ impl Renderer {
 
         // --- raster stage -----------------------------------------------
         let bands = split_into_bands(color, &mut self.depth, width, height, self.threads);
-        stats.merge(rasterize(bands, &jobs, assets, &options, self.threads));
+        stats.merge(rasterize(
+            bands,
+            &jobs,
+            assets,
+            &options,
+            shadows,
+            self.threads,
+        ));
 
         self.vertex_cache = cache;
         self.jobs = jobs;
@@ -363,12 +398,13 @@ fn rasterize(
     jobs: &[RasterJob],
     assets: &Assets,
     options: &RenderOptions,
+    shadows: Option<&ShadowMap>,
     threads: usize,
 ) -> RenderStats {
     if threads <= 1 || bands.len() <= 1 {
         let mut stats = RenderStats::default();
         for band in bands {
-            stats.merge(draw_band(band, jobs, assets, options));
+            stats.merge(draw_band(band, jobs, assets, options, shadows));
         }
         return stats;
     }
@@ -400,7 +436,7 @@ fn rasterize(
                             queue.pop()
                         };
                         let Some(band) = claimed else { break };
-                        local.merge(draw_band(band, jobs, assets, options));
+                        local.merge(draw_band(band, jobs, assets, options, shadows));
                     }
                     local
                 })
@@ -428,6 +464,7 @@ fn draw_band(
     jobs: &[RasterJob],
     assets: &Assets,
     options: &RenderOptions,
+    shadows: Option<&ShadowMap>,
 ) -> RenderStats {
     let Band {
         y0,
@@ -453,8 +490,13 @@ fn draw_band(
             vertex.y -= y0 as f64;
         }
 
-        stats.pixels_shaded +=
-            fill_triangle(&mut target, vertices, assets.texture(job.texture), job.tint);
+        let texture = assets.texture(job.texture);
+        stats.pixels_shaded += match shadows {
+            Some(shadows) => {
+                fill_triangle_shadowed(&mut target, vertices, texture, job.tint, shadows)
+            }
+            None => fill_triangle(&mut target, vertices, texture, job.tint),
+        };
 
         if options.wireframe {
             draw_wireframe(&mut target, &vertices, WIREFRAME_COLOR);
@@ -477,6 +519,7 @@ fn submit_object(
     assets: &Assets,
     view_projection: &Mat4x4,
     options: &RenderOptions,
+    shadows: Option<&ShadowMap>,
     stats: &mut RenderStats,
     viewport: (f64, f64),
 ) {
@@ -512,6 +555,9 @@ fn submit_object(
             pos: model_view_projection.transform_point(position),
             uv: [vertex.uv[0] as f64, vertex.uv[1] as f64],
             intensity: scene.light.intensity_for(world_normal),
+            shadow: shadows.map_or([0.0; 3], |map| {
+                map.project(model.transform_point(position).xyz())
+            }),
         });
     }
 
@@ -754,5 +800,75 @@ mod tests {
         let mut renderer = renderer;
         renderer.set_threads(3);
         assert_eq!(renderer.threads(), 3);
+    }
+
+    /// Uma parede com um quadrado menor flutuando à frente dela.
+    fn wall_and_blocker() -> (Scene, Assets) {
+        let mut assets = Assets::new();
+        let mesh = assets.add_mesh(Mesh::textured_quad());
+        let texture = assets.add_texture(Texture::white());
+        let mut scene = Scene::new();
+        *scene.camera_mut() = Camera::new(Vec3d::ZERO);
+        // Luz vinda da direita: a sombra cai na parede, à esquerda.
+        scene.light = crate::scene::DirectionalLight::new(Vec3d::new(-1.0, 0.0, -1.0), 0.25);
+        for (z, side) in [(-4.0, 4.0), (-3.0, 0.25)] {
+            scene.spawn_object(
+                Transform::from_translation(Vec3d::new(0.0, 0.0, z))
+                    .with_scale(Vec3d::new(side, side, 1.0)),
+                MeshRenderer::new(mesh, texture),
+            );
+        }
+        (scene, assets)
+    }
+
+    /// Desenha com e sem sombras no mesmo tamanho dos outros testes.
+    fn render_shadowed(size: usize, threads: usize) -> Vec<u32> {
+        let (scene, assets) = wall_and_blocker();
+        let mut renderer = Renderer::new(RenderOptions {
+            threads,
+            shadow_map_size: size,
+            ..RenderOptions::default()
+        });
+        renderer.resize(129, 97);
+        let mut color = vec![0u32; 129 * 97];
+        renderer.render(&mut color, &scene, &assets);
+        color
+    }
+
+    /// A sombra só escurece, só na parede, e até o piso do ambiente.
+    #[test]
+    fn a_shadow_only_removes_direct_light() {
+        let (plain, shadowed) = (render_shadowed(0, 1), render_shadowed(512, 1));
+        let red = |pixel: u32| (pixel >> 16) & 0xFF;
+
+        // Centro da sombra: a parede está 1 atrás do quadrado e a luz anda 1
+        // para a esquerda nesse trecho, logo x = -1 em z = -4.
+        let focal = 97.0 / 2.0 / (std::f64::consts::FRAC_PI_6).tan();
+        let x = (129.0 / 2.0 - focal / 4.0) as usize;
+        let shadow = 48 * 129 + x;
+        assert_eq!(red(shadowed[shadow]), 63, "só o ambiente: 0,25 de 255");
+        assert!(red(plain[shadow]) > 150, "sem sombras, a parede é clara");
+
+        assert_eq!(plain[48 * 129 + 64], shadowed[48 * 129 + 64], "o quadrado");
+        let changed = std::iter::zip(&plain, &shadowed).filter(|(a, b)| a != b);
+        assert!(changed.clone().all(|(a, b)| red(*b) < red(*a)));
+        let count = changed.count();
+        // Quadrado de lado 0,5 visto a 4 de distância: (0,5 * focal / 4)², ou
+        // seja, perto de 110 pixels.
+        assert!((90..=130).contains(&count), "{count} pixels de sombra");
+    }
+
+    /// Com sombras, a imagem também não depende do número de threads.
+    #[test]
+    fn shadows_are_the_same_with_any_thread_count() {
+        let serial = render_shadowed(256, 1);
+        for threads in [2, 6, 40] {
+            let parallel = render_shadowed(256, threads);
+            let different: Vec<_> = (0..serial.len())
+                .filter(|&i| serial[i] != parallel[i])
+                .map(|i| (i % 129, i / 129, serial[i], parallel[i]))
+                .collect();
+            assert!(different.is_empty(), "{threads} threads: {different:?}");
+        }
     }
 }

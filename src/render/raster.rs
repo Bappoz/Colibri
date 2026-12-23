@@ -33,6 +33,7 @@
 
 use crate::assets::Texture;
 use crate::render::clip::ClipVertex;
+use crate::render::shadow::ShadowMap;
 use crate::render::target::RenderTarget;
 
 /// A vertex ready for rasterization: screen-space position plus the
@@ -61,9 +62,24 @@ pub struct ScreenVertex {
     pub v_over_w: f64,
     /// `intensity / w_clip`.
     pub intensity_over_w: f64,
+    /// Position in the shadow map divided by `w_clip`; unused while shadows
+    /// are off.
+    pub shadow_over_w: [f64; 3],
 }
 
 impl ScreenVertex {
+    /// An all-zero vertex, for passes that only need some of the fields.
+    const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        inv_w: 0.0,
+        u_over_w: 0.0,
+        v_over_w: 0.0,
+        intensity_over_w: 0.0,
+        shadow_over_w: [0.0; 3],
+    };
+
     /// Performs the perspective divide and the viewport transform.
     ///
     /// Clip space is `[-1, 1]` on both axes with `y` up; the viewport is
@@ -77,15 +93,35 @@ impl ScreenVertex {
     pub fn from_clip(v: &ClipVertex, width: f64, height: f64) -> Self {
         let inv_w = 1.0 / v.pos.w();
         Self {
-            x: (v.pos.x() * inv_w + 1.0) * 0.5 * width,
-            y: (1.0 - v.pos.y() * inv_w) * 0.5 * height,
+            x: snap((v.pos.x() * inv_w + 1.0) * 0.5 * width),
+            y: snap((1.0 - v.pos.y() * inv_w) * 0.5 * height),
             z: v.pos.z() * inv_w,
             inv_w,
             u_over_w: v.uv[0] * inv_w,
             v_over_w: v.uv[1] * inv_w,
             intensity_over_w: v.intensity * inv_w,
+            shadow_over_w: v.shadow.map(|coordinate| coordinate * inv_w),
         }
     }
+}
+
+/// Rounds a screen coordinate to the nearest 1/256 of a pixel.
+///
+/// Two triangles that share an edge evaluate it in opposite directions, and
+/// with arbitrary coordinates the two results round differently: a pixel right
+/// on the edge can end up outside of both, which shows as a hole in the
+/// surface. On this grid the products inside [`edge`] fit in the 53 bits of an
+/// `f64` for any vertex within a hundred thousand pixels of the viewport, so
+/// both sides compute the same number. Hardware rasterizers snap for the same
+/// reason.
+///
+/// Adding a number this large leaves no bits for anything finer than the grid,
+/// so the addition itself does the rounding; subtracting it brings the value
+/// back. It is what `round` does, without the function call.
+#[inline]
+fn snap(coordinate: f64) -> f64 {
+    const GRID: f64 = 1.5 * (1_u64 << (52 - 8)) as f64;
+    (coordinate + GRID) - GRID
 }
 
 /// Edge function: twice the signed area of the triangle `(a, b, p)`.
@@ -200,6 +236,8 @@ fn modulate_fixed(texel: u32, tint: [u32; 3]) -> u32 {
 /// replace twelve multiplications per pixel with five adds.
 #[derive(Clone, Copy)]
 struct Lerp {
+    /// Value at the left edge of the box, on the row of the first vertex.
+    base: f64,
     /// Value at the left edge of the row currently being rasterized.
     row: f64,
     /// Change per one-pixel step in `+x`.
@@ -210,20 +248,24 @@ struct Lerp {
 
 impl Lerp {
     /// Builds the interpolator for the attribute holding `values` at the three
-    /// vertices, given the edge functions already sampled at the first pixel.
+    /// vertices. `left` is the distance from the first vertex to the left edge
+    /// of the box.
     fn new(
         values: [f64; 3],
-        edge_row: &[f64; 3],
+        left: f64,
         step_x: &[f64; 3],
         step_y: &[f64; 3],
         inv_area: f64,
     ) -> Self {
         let combine =
             |c: &[f64; 3]| (c[0] * values[0] + c[1] * values[1] + c[2] * values[2]) * inv_area;
+        let (dx, dy) = (combine(step_x), combine(step_y));
+        let base = values[0] + left * dx;
         Self {
-            row: combine(edge_row),
-            dx: combine(step_x),
-            dy: combine(step_y),
+            base,
+            row: base,
+            dx,
+            dy,
         }
     }
 
@@ -233,10 +275,14 @@ impl Lerp {
         self.row + k * self.dx
     }
 
-    /// Moves to the next row.
+    /// Moves to the row `below` pixels under the first vertex.
+    ///
+    /// Computed from the vertex instead of accumulated from the previous row:
+    /// a sum would depend on which row it started from, and with it on how the
+    /// screen was split between threads.
     #[inline]
-    fn advance_row(&mut self) {
-        self.row += self.dy;
+    fn start_row(&mut self, below: f64) {
+        self.row = self.base + below * self.dy;
     }
 }
 
@@ -283,6 +329,43 @@ pub fn fill_triangle(
     texture: &Texture,
     tint: u32,
 ) -> u64 {
+    fill(target, vertices, texture, tint, |intensity, _, _| intensity)
+}
+
+/// Like [`fill_triangle`], with the direct light of every pixel scaled by how
+/// much of it gets past the scene, according to `shadows`.
+pub fn fill_triangle_shadowed(
+    target: &mut RenderTarget<'_>,
+    vertices: [ScreenVertex; 3],
+    texture: &Texture,
+    tint: u32,
+    shadows: &ShadowMap,
+) -> u64 {
+    let ambient = shadows.ambient();
+    fill(target, vertices, texture, tint, |intensity, position, w| {
+        // A surface facing away is already at the ambient floor: no lookup.
+        if intensity <= ambient {
+            return intensity;
+        }
+        let visible = shadows.visibility(position.map(|coordinate| coordinate * w));
+        ambient + (intensity - ambient) * visible
+    })
+}
+
+/// The pixel loop shared by the variants above.
+///
+/// `light` receives the interpolated intensity, the shadow-map position still
+/// divided by `w`, and `w`. Being generic over it lets the variant without
+/// shadows compile to the same loop it had before they existed: the unused
+/// position is dead code there.
+#[inline(always)]
+fn fill(
+    target: &mut RenderTarget<'_>,
+    vertices: [ScreenVertex; 3],
+    texture: &Texture,
+    tint: u32,
+    light_at: impl Fn(f64, [f64; 3], f64) -> f64,
+) -> u64 {
     let mut v = vertices;
     let mut area = signed_area(&v);
 
@@ -316,7 +399,7 @@ pub fn fill_triangle(
     // Everything the shading needs, turned into a start value and two
     // constant gradients. Set up once per triangle; advanced by one add per
     // pixel from here on.
-    let lerp = |values: [f64; 3]| Lerp::new(values, &edge_row, &step_x, &step_y, inv_area);
+    let lerp = |values: [f64; 3]| Lerp::new(values, px0 - v[0].x, &step_x, &step_y, inv_area);
     let mut depth_of = lerp([v[0].z, v[1].z, v[2].z]);
     let mut inv_w = lerp([v[0].inv_w, v[1].inv_w, v[2].inv_w]);
     let mut u_over_w = lerp([v[0].u_over_w, v[1].u_over_w, v[2].u_over_w]);
@@ -326,6 +409,13 @@ pub fn fill_triangle(
         v[1].intensity_over_w,
         v[2].intensity_over_w,
     ]);
+    let mut shadow_of: [Lerp; 3] = std::array::from_fn(|i| {
+        lerp([
+            v[0].shadow_over_w[i],
+            v[1].shadow_over_w[i],
+            v[2].shadow_over_w[i],
+        ])
+    });
 
     // Hoisted out of the pixel loop: the tint is constant across the triangle,
     // and white — by far the common case — skips the modulation entirely.
@@ -336,6 +426,20 @@ pub fn fill_triangle(
 
     for y in min_y..=max_y {
         if let Some((first, last)) = covered_span(&edge_row, &step_x, span_len) {
+            let below = y as f64 + 0.5 - v[0].y;
+            for attribute in [
+                &mut depth_of,
+                &mut inv_w,
+                &mut u_over_w,
+                &mut v_over_w,
+                &mut light,
+            ] {
+                attribute.start_row(below);
+            }
+            for coordinate in &mut shadow_of {
+                coordinate.start_row(below);
+            }
+
             let k = first as f64;
             let mut e = [
                 edge_row[0] + k * step_x[0],
@@ -347,6 +451,7 @@ pub fn fill_triangle(
             let mut u = u_over_w.at(k);
             let mut tex_v = v_over_w.at(k);
             let mut intensity = light.at(k);
+            let mut shadow = shadow_of.map(|coordinate| coordinate.at(k));
 
             let (colors, depths) = target.span_mut(y, min_x + first, last - first + 1);
 
@@ -363,7 +468,7 @@ pub fn fill_triangle(
                         // `w` recovers the value at this pixel.
                         let w = 1.0 / w_inv;
                         let texel = texture.sample(u * w, tex_v * w);
-                        let lit = intensity_to_fixed(intensity * w);
+                        let lit = intensity_to_fixed(light_at(intensity * w, shadow, w));
                         *color = if tinted {
                             scale_packed(modulate_fixed(texel, tint_fixed), lit)
                         } else {
@@ -381,20 +486,84 @@ pub fn fill_triangle(
                 u += u_over_w.dx;
                 tex_v += v_over_w.dx;
                 intensity += light.dx;
+                for (value, step) in shadow.iter_mut().zip(&shadow_of) {
+                    *value += step.dx;
+                }
             }
         }
 
         edge_row[0] += step_y[0];
         edge_row[1] += step_y[1];
         edge_row[2] += step_y[2];
-        depth_of.advance_row();
-        inv_w.advance_row();
-        u_over_w.advance_row();
-        v_over_w.advance_row();
-        light.advance_row();
     }
 
     shaded
+}
+
+/// Writes a triangle into a depth map `width` texels wide, keeping the nearest
+/// depth. Vertices are `[x, y, z]`, with `x` and `y` in texels.
+///
+/// Used for shadows, where color does not exist. The stored depth is pushed
+/// away from the viewer by `slope_bias` times the depth change across one
+/// texel, plus `constant_bias`; see [`crate::render::shadow`].
+pub fn fill_depth(
+    depth: &mut [f32],
+    width: usize,
+    vertices: [[f64; 3]; 3],
+    slope_bias: f64,
+    constant_bias: f64,
+) {
+    let mut v = vertices.map(|[x, y, z]| ScreenVertex {
+        x: snap(x),
+        y: snap(y),
+        z,
+        ..ScreenVertex::ZERO
+    });
+    let mut area = signed_area(&v);
+    if area == 0.0 || !area.is_finite() {
+        return;
+    }
+    if area > 0.0 {
+        v.swap(1, 2);
+        area = -area;
+    }
+    let Some((min_x, min_y, max_x, max_y)) = bounding_box(&v, width, depth.len() / width.max(1))
+    else {
+        return;
+    };
+
+    let (px0, py0) = (min_x as f64 + 0.5, min_y as f64 + 0.5);
+    let mut edge_row = [
+        edge(&v[1], &v[2], px0, py0),
+        edge(&v[2], &v[0], px0, py0),
+        edge(&v[0], &v[1], px0, py0),
+    ];
+    let step_x = [-(v[2].y - v[1].y), -(v[0].y - v[2].y), -(v[1].y - v[0].y)];
+    let step_y = [v[2].x - v[1].x, v[0].x - v[2].x, v[1].x - v[0].x];
+    let mut depth_of = Lerp::new(
+        [v[0].z, v[1].z, v[2].z],
+        px0 - v[0].x,
+        &step_x,
+        &step_y,
+        1.0 / area,
+    );
+    depth_of.base += slope_bias * (depth_of.dx.abs() + depth_of.dy.abs()) + constant_bias;
+
+    for y in min_y..=max_y {
+        if let Some((first, last)) = covered_span(&edge_row, &step_x, max_x - min_x + 1) {
+            depth_of.start_row(y as f64 + 0.5 - v[0].y);
+            let row = &mut depth[y * width + min_x..][first..=last];
+            for (k, stored) in (first..).zip(row) {
+                let k = k as f64;
+                if (0..3).all(|i| edge_row[i] + k * step_x[i] <= 0.0) {
+                    *stored = stored.min(depth_of.at(k) as f32);
+                }
+            }
+        }
+        for (edge, step) in edge_row.iter_mut().zip(&step_y) {
+            *edge += step;
+        }
+    }
 }
 
 /// Screen-space bounding box of the triangle, clamped to the viewport.
@@ -500,6 +669,7 @@ mod tests {
             u_over_w: 0.0,
             v_over_w: 0.0,
             intensity_over_w: 1.0,
+            shadow_over_w: [0.0; 3],
         }
     }
 
@@ -585,6 +755,69 @@ mod tests {
             fill_triangle(&mut target, full(0.1), &texture, 0x00FFFFFF) > 0,
             "o mais próximo tem que passar"
         );
+    }
+
+    /// A grade tem passo de 1/256 e não mexe no que já está nela.
+    #[test]
+    fn snapping_rounds_to_the_nearest_256th() {
+        assert_eq!(snap(10.5), 10.5);
+        assert_eq!(snap(-3.0 / 256.0), -3.0 / 256.0);
+        assert_eq!(snap(1.0 + 0.4 / 256.0), 1.0);
+        assert_eq!(snap(1.0 + 0.6 / 256.0), 1.0 + 1.0 / 256.0);
+        assert!(snap(f64::NAN).is_nan());
+        assert_eq!(snap(f64::INFINITY), f64::INFINITY);
+    }
+
+    /// Triângulos vizinhos não deixam furo entre eles, em nenhuma faixa.
+    ///
+    /// O quadrado `[-1, 1]` visto de perto em ângulos variados põe a diagonal
+    /// exatamente sobre o centro de vários pixels, que é o caso difícil.
+    #[test]
+    fn a_shared_edge_leaves_no_holes() {
+        const SIZE: usize = 97;
+        let texture = Texture::white();
+        for step in 0..300 {
+            // Cobre a tela inteira: qualquer pixel vazio é um furo.
+            let half = 1.0 + f64::from(step) * 0.013;
+            let tilt = f64::from(step % 7) * 0.1;
+            let corner = |x: f64, y: f64| {
+                let clip = ClipVertex {
+                    pos: crate::math::Vec4d::new(x * half, y * half, 0.0, 1.0 + tilt * x),
+                    intensity: 1.0,
+                    ..ClipVertex::ZERO
+                };
+                ScreenVertex::from_clip(&clip, SIZE as f64, SIZE as f64)
+            };
+            let [a, b, c, d] =
+                [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y));
+
+            for first_row in [0, 13, 48] {
+                let (mut color, mut depth) = target_buffers(SIZE);
+                let mut target = RenderTarget::new(&mut color, &mut depth, SIZE, SIZE);
+                for triangle in [[a, b, c], [a, c, d]] {
+                    let shifted = triangle.map(|v| ScreenVertex {
+                        y: v.y - first_row as f64,
+                        ..v
+                    });
+                    fill_triangle(&mut target, shifted, &texture, WHITE);
+                }
+                // Centros das colunas e linhas que o quadrado cobre.
+                let holes: Vec<_> = (0..SIZE - first_row)
+                    .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+                    .filter(|&(x, y)| color[y * SIZE + x] == 0)
+                    .filter(|&(x, y)| {
+                        let (px, py) = (x as f64 + 0.5, (y + first_row) as f64 + 0.5);
+                        [(&a, &b), (&b, &c), (&c, &d), (&d, &a)]
+                            .iter()
+                            .all(|(from, to)| edge(from, to, px, py) < 0.0)
+                    })
+                    .collect();
+                assert!(
+                    holes.is_empty(),
+                    "passo {step}, faixa {first_row}: {holes:?}"
+                );
+            }
+        }
     }
 
     /// Triângulo degenerado (área zero) não pinta nada.

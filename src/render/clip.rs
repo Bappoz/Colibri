@@ -53,6 +53,8 @@ pub struct ClipVertex {
     pub uv: [f64; 2],
     /// Diffuse light intensity for this vertex, in `[0, 1]`.
     pub intensity: f64,
+    /// Position in the shadow map, unused while shadows are off.
+    pub shadow: [f64; 3],
 }
 
 impl ClipVertex {
@@ -61,6 +63,7 @@ impl ClipVertex {
         pos: Vec4d::new(0.0, 0.0, 0.0, 0.0),
         uv: [0.0, 0.0],
         intensity: 0.0,
+        shadow: [0.0; 3],
     };
 
     /// Signed distance to the near plane in clip space.
@@ -243,6 +246,7 @@ fn intersect_near(from: &ClipVertex, to: &ClipVertex, d_from: f64, d_to: f64) ->
         ),
         uv: [lerp(from.uv[0], to.uv[0]), lerp(from.uv[1], to.uv[1])],
         intensity: lerp(from.intensity, to.intensity),
+        shadow: std::array::from_fn(|i| lerp(from.shadow[i], to.shadow[i])),
     }
 }
 
@@ -256,6 +260,7 @@ mod tests {
             pos: Vec4d::new(x, y, z, w),
             uv: [0.0, 0.0],
             intensity: 1.0,
+            shadow: [0.0; 3],
         }
     }
 

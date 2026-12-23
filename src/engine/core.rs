@@ -17,7 +17,7 @@ use winit::window::{CursorGrabMode, Window};
 
 use crate::assets::{Assets, MeshHandle, Texture, TextureHandle, spawn_gltf_scene};
 use crate::engine::clock::FrameClock;
-use crate::engine::config::EngineConfig;
+use crate::engine::config::{EngineConfig, SHADOW_MAP_SIZE};
 use crate::engine::input::InputState;
 use crate::error::{Error, Result};
 use crate::math::Vec3d;
@@ -343,6 +343,11 @@ impl Engine {
             KeyCode::KeyT => {
                 options.debug_triangle_tint = !options.debug_triangle_tint;
                 println!("[engine] triangle tint: {}", options.debug_triangle_tint);
+            }
+            KeyCode::KeyG => {
+                let on = options.shadow_map_size > 0;
+                options.shadow_map_size = if on { 0 } else { SHADOW_MAP_SIZE };
+                println!("[engine] shadows: {}", !on);
             }
             KeyCode::KeyR => {
                 *self.scene.camera_mut() = self.camera_reset;
